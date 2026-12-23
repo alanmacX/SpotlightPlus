@@ -10,7 +10,7 @@ umask 077
 
 SCRIPT_DIR=${0:A:h}
 SUPPORT_DIR="$HOME/Library/Application Support/SpotlightPlus"
-PAYLOAD="$SUPPORT_DIR/state_tool.py"
+PAYLOAD="$SUPPORT_DIR/SpotlightPlusKeeper"
 AGENT="$HOME/Library/LaunchAgents/io.github.spotlightplus.enhanced-siri-ui-state.plist"
 LABEL="io.github.spotlightplus.enhanced-siri-ui-state"
 DOMAIN="gui/$(/usr/bin/id -u)"
@@ -77,15 +77,15 @@ else
 fi
 
 section "SpotlightPlus installation"
-print "repository_state_tool=$([[ -f "$SCRIPT_DIR/state_tool.py" ]] && print present || print missing)"
-print "installed_state_tool=$([[ -f "$PAYLOAD" ]] && print present || print missing)"
+print "repository_keeper_source=$([[ -f "$SCRIPT_DIR/Keeper.swift" ]] && print present || print missing)"
+print "installed_keeper_binary=$([[ -f "$PAYLOAD" ]] && print present || print missing)"
 print "launch_agent=$([[ -f "$AGENT" ]] && print present || print missing)"
 print "original_backup=$([[ -f "$SUPPORT_DIR/Original/.complete" ]] && print complete || print missing)"
-if [[ -f "$SCRIPT_DIR/state_tool.py" ]]; then
-  print "repository_state_tool_sha256=$(/usr/bin/shasum -a 256 "$SCRIPT_DIR/state_tool.py" | /usr/bin/awk '{print $1}')"
+if [[ -f "$SCRIPT_DIR/Keeper.swift" ]]; then
+  print "repository_keeper_source_sha256=$(/usr/bin/shasum -a 256 "$SCRIPT_DIR/Keeper.swift" | /usr/bin/awk '{print $1}')"
 fi
 if [[ -f "$PAYLOAD" ]]; then
-  print "installed_state_tool_sha256=$(/usr/bin/shasum -a 256 "$PAYLOAD" | /usr/bin/awk '{print $1}')"
+  print "installed_keeper_binary_sha256=$(/usr/bin/shasum -a 256 "$PAYLOAD" | /usr/bin/awk '{print $1}')"
 fi
 
 section "LaunchAgent summary"

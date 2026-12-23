@@ -16,7 +16,7 @@ SpotlightPlus 让 macOS 27 使用苹果原生的新版 Spotlight（Assistant Isl
 
 ## 安装
 
-需要 macOS 27 或更新版本、系统的 `/usr/bin/python3`，以及能正常启动的基础 Siri。
+需要 macOS 27 或更新版本、Swift 编译器（Xcode 或 Command Line Tools，仅编译时需要），以及能正常启动的基础 Siri。
 
 在仓库目录运行：
 
@@ -26,7 +26,7 @@ SpotlightPlus 让 macOS 27 使用苹果原生的新版 Spotlight（Assistant Isl
 
 安装脚本会备份原有偏好，安装当前用户的 LaunchAgent。它还会请求管理员权限，在 `/Library/Preferences/FeatureFlags/Domain/WritingTools.plist` 关闭实验性的文本选区 Ask Siri 输入框，避免这个浮层卡住 App 菜单。Spotlight 搜索框仍可使用。脚本不需要关闭 SIP，也不会修改 `/System`。
 
-登录后通常等约一分钟，再按系统原有的 Spotlight 快捷键（默认 `⌘Space`）。启动较慢时，可以等到三分钟。可以关闭 Siri AI 的主窗口，请保留后台进程；退出进程后如果快捷键失效，用下面这条命令重新启动系统任务：
+登录后自动检查系统服务是否就绪，切换完成即可按原有的 Spotlight 快捷键（默认 `⌘Space`）。可以关闭 Siri AI 的主窗口，请保留后台进程；退出进程后如果快捷键失效，用下面这条命令重新启动系统任务：
 
 ```bash
 launchctl kickstart "gui/$(id -u)/com.apple.campo"
@@ -34,7 +34,7 @@ launchctl kickstart "gui/$(id -u)/com.apple.campo"
 
 ## 排查问题
 
-- **按快捷键没弹窗，或总是旧版。** 等登录满三分钟，运行 `./diagnose.sh`。如果刚退出过 Siri AI，先用上面的命令启动后台进程。
+- **按快捷键没弹窗，或总是旧版。** 运行 `./diagnose.sh`。如果刚退出过 Siri AI，先用上面的命令启动后台进程。
 - **新版能打开，`Ask Qwen` 或 `Ask Siri` 没答复。** 提交 Issue 时写清是哪一项、能否输入、点下去后是卡住还是出现提示。「创作」是否能用千问也一起注明。
 - **选中文字后，右键菜单或 App 界面卡住。** 更新到最新版本，重新登录或重启，让安装脚本的写作工具设置生效。
 
@@ -43,11 +43,11 @@ launchctl kickstart "gui/$(id -u)/com.apple.campo"
 如需在本机看维护状态和完整日志：
 
 ```bash
-/usr/bin/python3 "$HOME/Library/Application Support/SpotlightPlus/state_tool.py" status
+"$HOME/Library/Application Support/SpotlightPlus/SpotlightPlusKeeper" status
 tail -f "$HOME/Library/Application Support/SpotlightPlus/repair.log"
 ```
 
-LaunchAgent 平时可以显示 `not running`；它会在登录、相关文件变化或五分钟定时检查时运行。
+LaunchAgent 平时可以显示 `not running`；它会在登录、相关文件变化或每分钟定时检查时运行。Swift 程序按开机标记和 Campo 进程号去重，只在切换时短暂监听实时日志，确认可用后恢复临时修改的偏好。若同一进程内退回旧版，自动检查可能无法发现，可将上面的 `status` 换成 `--force` 重新启动 Campo。
 
 ## 卸载
 
