@@ -122,7 +122,11 @@ func restore() throws {
 func selectUI() throws -> Int32 {
     let pipe = Pipe()
     let stream = try task("/usr/bin/log", ["stream", "--style", "ndjson", "--info", "--timeout", "15s",
-        "--predicate", "eventMessage BEGINSWITH \"Enhanced Siri returning:\""], pipe)
+        "--predicate", """
+        eventMessage BEGINSWITH "Enhanced Siri returning:" OR
+        (subsystem == "com.apple.CampoUI" AND category == "AssistantIsland" AND
+        (eventMessage BEGINSWITH "#islandWindow" OR eventMessage BEGINSWITH "#islandTransition"))
+        """], pipe)
     defer {
         if stream.isRunning { kill(stream.processIdentifier, SIGKILL) }
         stream.waitUntilExit()
@@ -153,6 +157,8 @@ func selectUI() throws -> Int32 {
         guard start.terminationStatus == 0 else { throw Failure("Campo kickstart failed") }
     }
     var next: Int32?
+    var available = false
+    var island = false
     let deadline = clockNow() + 10
     while clockNow() < deadline {
         if next == nil || next == previous { next = try campo() }
@@ -163,27 +169,132 @@ func selectUI() throws -> Int32 {
                 buffer.removeSubrange(...end)
                 if let row = try? JSONSerialization.jsonObject(with: line) as? Map,
                    row["processID"] as? Int32 == pid,
-                   let message = row["eventMessage"] as? String,
-                   message.hasPrefix("Enhanced Siri returning: available") {
-                    usleep(700000)
-                    guard try campo() == pid else { throw Failure("Campo exited") }
-                    return pid
+                   let message = row["eventMessage"] as? String {
+                    if message.hasPrefix("Enhanced Siri returning:") {
+                        available = message.hasPrefix("Enhanced Siri returning: available")
+                    } else if message.hasPrefix("#islandWindow") || message.hasPrefix("#islandTransition") {
+                        island = true
+                    }
                 }
+            }
+            if available && island {
+                usleep(700000)
+                guard try campo() == pid else { throw Failure("Campo exited") }
+                return pid
             }
         }
         usleep(50000)
     }
-    throw Failure("Campo availability not confirmed")
+    throw Failure("Campo startup timed out: available=\(available) island=\(island)")
 }
 
-func main() throws {
+
+
+// A normal Island dismissal can be followed by another generic Spotlight
+// dismissal. Only count an isolated legacy dismissal, not the trailing one.
+struct Detector {
+    var lastIsland = -Double.infinity
+    var pending: Double?
+    var active = false
+
+    mutating func observe(_ message: String, at now: Double) {
+        if message.hasPrefix("#islandWindow dismissWindow state=SpotlightWindowState"),
+           message.contains("SFViewDisappearEvent(rawValue: 0)") {
+            if now - lastIsland > 5 && pending == nil {
+                active = false
+                pending = now + 2
+            }
+        } else if message.hasPrefix("#islandTransition") || message.hasPrefix("#islandWindow invocation=")
+                    || message.hasPrefix("#islandWindow bring-up") {
+            lastIsland = now
+            pending = nil
+            if message.contains("→ hidden") || message.contains("invocation=dismissed") {
+                active = false
+            } else if message.contains("→ prompt") || message.contains("invocation=invok") {
+                active = true
+            }
+        } else if message.hasPrefix("Enhanced Siri returning: unavailable") {
+            if !active { pending = now + 3 }
+        } else if message.hasPrefix("Enhanced Siri returning: available") {
+            pending = nil
+        }
+    }
+
+    mutating func due(_ now: Double) -> Bool {
+        guard let deadline = pending, now >= deadline else { return false }
+        pending = nil
+        return !active && now - deadline < 10
+    }
+}
+
+func watch() throws {
+    // Keep one filtered live subscription. No history, search text or log files.
+    let pipe = Pipe()
+    let predicate = """
+    process == "Siri AI" AND
+    ((subsystem == "com.apple.CampoUI" AND category == "AssistantIsland" AND
+    (eventMessage BEGINSWITH "#islandWindow" OR eventMessage BEGINSWITH "#islandTransition"))
+    OR eventMessage BEGINSWITH "Enhanced Siri returning:")
+    """
+    let stream = try task("/usr/bin/log", ["stream", "--style", "ndjson", "--info",
+        "--no-backtrace", "--predicate", predicate], pipe)
+    defer {
+        if stream.isRunning { kill(stream.processIdentifier, SIGKILL) }
+        stream.waitUntilExit()
+    }
+    let fd = pipe.fileHandleForReading.fileDescriptor
+    var buffer = Data()
+    var bytes = [UInt8](repeating: 0, count: 8192)
+    var detector = Detector()
+    var tracked: Int32?
+    var check = 0.0
+    while stream.isRunning {
+        let now = clockNow()
+        let repair = detector.due(now)
+        if repair || now >= check {
+            do {
+                try autoreleasepool { try main(recover: repair ? tracked : nil) }
+                let current = try campo()
+                if current != tracked {
+                    tracked = current
+                    detector = Detector()
+                }
+            } catch { print("monitor: \(error)") }
+            check = clockNow() + 60
+        }
+        let deadline = min(check, detector.pending ?? check)
+        var item = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+        let result = poll(&item, 1, Int32(max(0, ceil((deadline - clockNow()) * 1000))))
+        if result < 0 && errno != EINTR { throw Failure("monitor poll failed") }
+        if result <= 0 { continue }
+        let count = read(fd, &bytes, bytes.count)
+        if count <= 0 { break }
+        buffer.append(contentsOf: bytes.prefix(count))
+        while let end = buffer.firstIndex(of: 10) {
+            let line = buffer[..<end]
+            buffer.removeSubrange(...end)
+            autoreleasepool {
+                guard let pid = tracked,
+                      let row = try? JSONSerialization.jsonObject(with: line) as? Map,
+                      row["processID"] as? Int32 == pid,
+                      let message = row["eventMessage"] as? String else { return }
+                detector.observe(message, at: clockNow())
+            }
+        }
+        if buffer.count > 65536 { buffer.removeAll() }
+    }
+    throw Failure("live subscription ended")
+}
+
+func main(recover: Int32? = nil) throws {
     let begin = clockNow()
     let boot = try bootID()
     func readMarker() -> Map { (try? JSONSerialization.jsonObject(with: Data(contentsOf: marker)) as? Map) ?? [:] }
     if CommandLine.arguments.contains("status") {
         let saved = readMarker()
         let pid = try campo()
-        print("campo_pid=\(pid ?? 0) confirmed=\(pid != nil && saved["pid"] as? Int32 == pid && saved["boot"] as? String == boot) pending_restore=\(fm.fileExists(atPath: journal.path))")
+        let matched = pid != nil && saved["pid"] as? Int32 == pid && saved["boot"] as? String == boot
+        print("campo_pid=\(pid ?? 0) marker_matches=\(matched) island_seen_at_startup=\(matched && saved["island"] as? Bool == true) pending_restore=\(fm.fileExists(atPath: journal.path))")
         return
     }
     let lock = open(root.appendingPathComponent("silent-ui.lock").path, O_CREAT | O_RDWR, 0o600)
@@ -194,7 +305,15 @@ func main() throws {
     let saved = readMarker()
     if CommandLine.arguments.contains("--restore") { return }
     if !CommandLine.arguments.contains("--force"), saved["boot"] as? String == boot,
-       let pid = saved["pid"] as? Int32, try campo() == pid { return }
+       let pid = saved["pid"] as? Int32, try campo() == pid {
+        guard recover == pid else { return }
+        let cooldown = root.appendingPathComponent("last-fallback")
+        let now = Date().timeIntervalSince1970
+        if let text = try? String(contentsOf: cooldown, encoding: .utf8),
+           let last = Double(text), (0..<120).contains(now - last) { return }
+        try String(now).write(to: cooldown, atomically: true, encoding: .utf8)
+        print("fallback_detected_pid=\(pid)")
+    }
     let attempt = root.appendingPathComponent("last-attempt")
     if !CommandLine.arguments.contains("--force"),
        let last = try? String(contentsOf: attempt, encoding: .utf8),
@@ -214,12 +333,17 @@ func main() throws {
     do { pid = try selectUI() }
     catch { try restore(); throw error }
     try restore()
-    let state: Map = ["pid": pid, "boot": boot, "selectedAt": Date().timeIntervalSince1970]
+    let state: Map = ["pid": pid, "boot": boot, "island": true, "selectedAt": Date().timeIntervalSince1970]
     try JSONSerialization.data(withJSONObject: state).write(to: marker, options: .atomic)
     try? fm.removeItem(at: attempt)
     print("confirmed_pid=\(pid) restored=true elapsed_ms=\(Int((clockNow()-begin)*1000))")
 }
 umask(0o077)
+setbuf(stdout, nil)
+if CommandLine.arguments.contains("--watch") {
+    do { try watch() } catch { print("monitor: \(error)"); exit(1) }
+    exit(0)
+}
 signal(SIGTERM, SIG_IGN)
 signal(SIGINT, SIG_IGN)
 do { try main() } catch { print("keeper: \(error)"); exit(1) }

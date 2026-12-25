@@ -47,7 +47,9 @@ launchctl kickstart "gui/$(id -u)/com.apple.campo"
 tail -f "$HOME/Library/Application Support/SpotlightPlus/repair.log"
 ```
 
-LaunchAgent 平时可以显示 `not running`；它会在登录、相关文件变化或每分钟定时检查时运行。Swift 程序按开机标记和 Campo 进程号去重，只在切换时短暂监听实时日志，确认可用后恢复临时修改的偏好。若同一进程内退回旧版，自动检查可能无法发现，可将上面的 `status` 换成 `--force` 重新启动 Campo。
+LaunchAgent 常驻，使用过滤后的实时日志判断窗口状态，不扫描历史日志。每分钟核对 Campo 进程。若同一进程报告不可用，或关闭 Spotlight 后没有对应的新版窗口活动，程序会短暂等待，若仍未看到新版信号则重启 Campo。两次同进程自动恢复至少间隔两分钟。切换时需要同时收到可用性和新版窗口信号，随后恢复临时偏好。
+
+`status` 显示的是启动验证记录，不代表当前屏幕上的界面。系统日志格式变化或事件丢失时可能漏判或误判。若仍显示旧版，可把上面的 `status` 换成 `--force` 手动恢复。
 
 ## 卸载
 
