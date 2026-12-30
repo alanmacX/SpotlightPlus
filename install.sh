@@ -85,7 +85,7 @@ fi
 
 "${SCRIPT_DIR}/install-keeper.sh"
 
-echo "SpotlightPlus 已安装：实时监测新版 Spotlight 窗口状态，每分钟核对 Campo 进程。"
+echo "SpotlightPlus 已安装：登录或系统可用性更新时按需维护新版 Spotlight，空闲时自动退出。"
 echo "文本选区的 Ask Siri 浮动界面已关闭；重新登录或重启后对所有 App 生效，Spotlight 保持启用。"
 echo "安装过程未打开或激活 Siri AI.app，也未修改 SIP 或 /System。"
 echo "如需完整恢复安装前的用户设置，请运行 ./uninstall.sh。"

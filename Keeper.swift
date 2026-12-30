@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import XPC
 
 typealias Map = [String: Any]
 let fm = FileManager.default
@@ -157,6 +158,7 @@ func selectUI() throws -> Int32 {
         guard start.terminationStatus == 0 else { throw Failure("Campo kickstart failed") }
     }
     var next: Int32?
+    var unavailableSince: Double?
     var available = false
     var island = false
     let deadline = clockNow() + 10
@@ -172,10 +174,14 @@ func selectUI() throws -> Int32 {
                    let message = row["eventMessage"] as? String {
                     if message.hasPrefix("Enhanced Siri returning:") {
                         available = message.hasPrefix("Enhanced Siri returning: available")
+                        unavailableSince = available ? nil : (unavailableSince ?? clockNow())
                     } else if message.hasPrefix("#islandWindow") || message.hasPrefix("#islandTransition") {
                         island = true
                     }
                 }
+            }
+            if let since = unavailableSince, clockNow() - since > 1 {
+                throw Failure("Campo reported unavailable")
             }
             if available && island {
                 usleep(700000)
@@ -188,105 +194,17 @@ func selectUI() throws -> Int32 {
     throw Failure("Campo startup timed out: available=\(available) island=\(island)")
 }
 
+// launchd holds the notifyd subscription while the helper is not running.
+let events = DispatchSemaphore(value: 0)
 
-
-// A normal Island dismissal can be followed by another generic Spotlight
-// dismissal. Only count an isolated legacy dismissal, not the trailing one.
-struct Detector {
-    var lastIsland = -Double.infinity
-    var pending: Double?
-    var active = false
-
-    mutating func observe(_ message: String, at now: Double) {
-        if message.hasPrefix("#islandWindow dismissWindow state=SpotlightWindowState"),
-           message.contains("SFViewDisappearEvent(rawValue: 0)") {
-            if now - lastIsland > 5 && pending == nil {
-                active = false
-                pending = now + 2
-            }
-        } else if message.hasPrefix("#islandTransition") || message.hasPrefix("#islandWindow invocation=")
-                    || message.hasPrefix("#islandWindow bring-up") {
-            lastIsland = now
-            pending = nil
-            if message.contains("→ hidden") || message.contains("invocation=dismissed") {
-                active = false
-            } else if message.contains("→ prompt") || message.contains("invocation=invok") {
-                active = true
-            }
-        } else if message.hasPrefix("Enhanced Siri returning: unavailable") {
-            if !active { pending = now + 3 }
-        } else if message.hasPrefix("Enhanced Siri returning: available") {
-            pending = nil
-        }
-    }
-
-    mutating func due(_ now: Double) -> Bool {
-        guard let deadline = pending, now >= deadline else { return false }
-        pending = nil
-        return !active && now - deadline < 10
-    }
+func gmsStamp() -> String {
+    let path = prefs.appendingPathComponent("com.apple.gms.availability.plist")
+    var info = stat()
+    guard stat(path.path, &info) == 0 else { return "missing" }
+    return "\(info.st_ino):\(info.st_mtimespec.tv_sec):\(info.st_mtimespec.tv_nsec)"
 }
 
-func watch() throws {
-    // Keep one filtered live subscription. No history, search text or log files.
-    let pipe = Pipe()
-    let predicate = """
-    process == "Siri AI" AND
-    ((subsystem == "com.apple.CampoUI" AND category == "AssistantIsland" AND
-    (eventMessage BEGINSWITH "#islandWindow" OR eventMessage BEGINSWITH "#islandTransition"))
-    OR eventMessage BEGINSWITH "Enhanced Siri returning:")
-    """
-    let stream = try task("/usr/bin/log", ["stream", "--style", "ndjson", "--info",
-        "--no-backtrace", "--predicate", predicate], pipe)
-    defer {
-        if stream.isRunning { kill(stream.processIdentifier, SIGKILL) }
-        stream.waitUntilExit()
-    }
-    let fd = pipe.fileHandleForReading.fileDescriptor
-    var buffer = Data()
-    var bytes = [UInt8](repeating: 0, count: 8192)
-    var detector = Detector()
-    var tracked: Int32?
-    var check = 0.0
-    while stream.isRunning {
-        let now = clockNow()
-        let repair = detector.due(now)
-        if repair || now >= check {
-            do {
-                try autoreleasepool { try main(recover: repair ? tracked : nil) }
-                let current = try campo()
-                if current != tracked {
-                    tracked = current
-                    detector = Detector()
-                }
-            } catch { print("monitor: \(error)") }
-            check = clockNow() + 60
-        }
-        let deadline = min(check, detector.pending ?? check)
-        var item = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-        let result = poll(&item, 1, Int32(max(0, ceil((deadline - clockNow()) * 1000))))
-        if result < 0 && errno != EINTR { throw Failure("monitor poll failed") }
-        if result <= 0 { continue }
-        let count = read(fd, &bytes, bytes.count)
-        if count <= 0 { break }
-        buffer.append(contentsOf: bytes.prefix(count))
-        while let end = buffer.firstIndex(of: 10) {
-            let line = buffer[..<end]
-            buffer.removeSubrange(...end)
-            autoreleasepool {
-                guard let pid = tracked,
-                      let row = try? JSONSerialization.jsonObject(with: line) as? Map,
-                      row["processID"] as? Int32 == pid,
-                      let message = row["eventMessage"] as? String else { return }
-                detector.observe(message, at: clockNow())
-            }
-        }
-        if buffer.count > 65536 { buffer.removeAll() }
-    }
-    throw Failure("live subscription ended")
-}
-
-func main(recover: Int32? = nil) throws {
+func main() throws {
     let begin = clockNow()
     let boot = try bootID()
     func readMarker() -> Map { (try? JSONSerialization.jsonObject(with: Data(contentsOf: marker)) as? Map) ?? [:] }
@@ -300,50 +218,71 @@ func main(recover: Int32? = nil) throws {
     let lock = open(root.appendingPathComponent("silent-ui.lock").path, O_CREAT | O_RDWR, 0o600)
     guard lock >= 0 else { throw Failure("lock open failed") }
     defer { close(lock) }
-    guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { return }
+    guard flock(lock, LOCK_EX) == 0 else { throw Failure("lock failed") }
     try restore()
     let saved = readMarker()
     if CommandLine.arguments.contains("--restore") { return }
-    if !CommandLine.arguments.contains("--force"), saved["boot"] as? String == boot,
+    let agent = CommandLine.arguments.contains("--agent")
+    let notified = agent && events.wait(timeout: .now() + 0.25) == .success
+    let changed = saved["gmsStamp"] as? String != gmsStamp()
+    let forced = CommandLine.arguments.contains("--force")
+    if !forced, saved["boot"] as? String == boot,
        let pid = saved["pid"] as? Int32, try campo() == pid {
-        guard recover == pid else { return }
-        let cooldown = root.appendingPathComponent("last-fallback")
-        let now = Date().timeIntervalSince1970
-        if let text = try? String(contentsOf: cooldown, encoding: .utf8),
-           let last = Double(text), (0..<120).contains(now - last) { return }
-        try String(now).write(to: cooldown, atomically: true, encoding: .utf8)
-        print("fallback_detected_pid=\(pid)")
+        guard agent && (notified || changed) else { return }
+        print("availability_update pid=\(pid) notified=\(notified) file_changed=\(changed)")
+    }
+    // Coalesce a burst without waiting indefinitely for a quiet period.
+    if agent && (notified || changed) {
+        let limit = clockNow() + 3
+        while clockNow() < limit && events.wait(timeout: .now() + 0.8) == .success {}
     }
     let attempt = root.appendingPathComponent("last-attempt")
-    if !CommandLine.arguments.contains("--force"),
-       let last = try? String(contentsOf: attempt, encoding: .utf8),
-       let stamp = Double(last), (0..<45).contains(Date().timeIntervalSince1970 - stamp) { return }
-    // Retry only while login services initialize, before any temporary change.
-    let deadline = begin + 12
-    while clockNow() < deadline {
-        if fm.fileExists(atPath: cache.path),
-           let files = try? fm.contentsOfDirectory(at: hosts, includingPropertiesForKeys: nil),
-           files.contains(where: hostFile) {
-            do { _ = try campo(); break } catch { /* Wait for launchd registration. */ }
-        }
-        usleep(250000)
+    if !forced, let text = try? String(contentsOf: attempt, encoding: .utf8),
+       let stamp = Double(text), (0..<30).contains(Date().timeIntervalSince1970 - stamp) {
+        print("recent_failed_attempt")
+        return
     }
-    let pid: Int32
-    try String(Date().timeIntervalSince1970).write(to: attempt, atomically: true, encoding: .utf8)
-    do { pid = try selectUI() }
-    catch { try restore(); throw error }
-    try restore()
-    let state: Map = ["pid": pid, "boot": boot, "island": true, "selectedAt": Date().timeIntervalSince1970]
-    try JSONSerialization.data(withJSONObject: state).write(to: marker, options: .atomic)
-    try? fm.removeItem(at: attempt)
-    print("confirmed_pid=\(pid) restored=true elapsed_ms=\(Int((clockNow()-begin)*1000))")
+    // Each attempt restores the journal before the next backoff. Never leave
+    // temporary preferences in place while waiting for services to settle.
+    let delays = agent ? [0, 2, 5, 10] : [0]
+    for (index, delay) in delays.enumerated() {
+        if delay > 0 { sleep(UInt32(delay)) }
+        let stamp = gmsStamp()
+        do {
+            let pid = try selectUI()
+            try restore()
+            let state: Map = ["pid": pid, "boot": boot, "island": true, "gmsStamp": stamp,
+                              "selectedAt": Date().timeIntervalSince1970]
+            try JSONSerialization.data(withJSONObject: state).write(to: marker, options: .atomic)
+            print("confirmed_pid=\(pid) restored=true attempt=\(index+1) elapsed_ms=\(Int((clockNow()-begin)*1000))")
+        } catch {
+            try restore()
+            print("attempt=\(index+1) error=\(error)")
+            if index == delays.count - 1 {
+                try String(Date().timeIntervalSince1970).write(to: attempt, atomically: true, encoding: .utf8)
+                throw error
+            }
+            continue
+        }
+        // A new update can race Campo startup. Retry once the batch settles.
+        if agent && index < delays.count - 1 &&
+           (events.wait(timeout: .now() + 0.15) == .success || stamp != gmsStamp()) {
+            for _ in 0..<128 {
+                if events.wait(timeout: .now()) != .success { break }
+            }
+            continue
+        }
+        try? fm.removeItem(at: attempt)
+        return
+    }
 }
 umask(0o077)
 setbuf(stdout, nil)
-if CommandLine.arguments.contains("--watch") {
-    do { try watch() } catch { print("monitor: \(error)"); exit(1) }
-    exit(0)
-}
 signal(SIGTERM, SIG_IGN)
 signal(SIGINT, SIG_IGN)
+if CommandLine.arguments.contains("--agent") {
+    xpc_set_event_stream_handler("com.apple.notifyd.matching", DispatchQueue.global()) { _ in
+        events.signal()
+    }
+}
 do { try main() } catch { print("keeper: \(error)"); exit(1) }

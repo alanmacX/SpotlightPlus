@@ -17,8 +17,17 @@ plutil -insert Label -string "$label" "$config"
 plutil -insert ProgramArguments -array "$config"
 plutil -insert ProgramArguments.0 -string "$binary" "$config"
 plutil -insert RunAtLoad -bool true "$config"
-plutil -insert ProgramArguments.1 -string --watch "$config"
-plutil -insert KeepAlive -bool true "$config"
+plutil -insert ProgramArguments.1 -string --agent "$config"
+plutil -insert ThrottleInterval -integer 3 "$config"
+plutil -insert LaunchEvents -xml '<dict>
+  <key>com.apple.notifyd.matching</key><dict>
+    <key>availability</key><dict>
+      <key>Notification</key><string>com.apple.gms.availability.notification</string>
+    </dict>
+  </dict>
+</dict>' "$config"
+plutil -insert WatchPaths -array "$config"
+plutil -insert WatchPaths.0 -string "$HOME/Library/Preferences/com.apple.gms.availability.plist" "$config"
 plutil -insert ProcessType -string Standard "$config"
 plutil -insert LimitLoadToSessionType -string Aqua "$config"
 for key in StandardOutPath StandardErrorPath; do

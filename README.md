@@ -47,9 +47,11 @@ launchctl kickstart "gui/$(id -u)/com.apple.campo"
 tail -f "$HOME/Library/Application Support/SpotlightPlus/repair.log"
 ```
 
-LaunchAgent 常驻，使用过滤后的实时日志判断窗口状态，不扫描历史日志。每分钟核对 Campo 进程。若同一进程报告不可用，或关闭 Spotlight 后没有对应的新版窗口活动，程序会短暂等待，若仍未看到新版信号则重启 Campo。两次同进程自动恢复至少间隔两分钟。切换时需要同时收到可用性和新版窗口信号，随后恢复临时偏好。
+LaunchAgent 在登录、收到 `com.apple.gms.availability.notification` 或 GMS 偏好文件变化时运行。空闲时显示 `not running` 是正常的；没有常驻监听进程，也没有定时轮询。通知由 macOS 代收，短时间内的多次通知会合并处理。
 
-`status` 显示的是启动验证记录，不代表当前屏幕上的界面。系统日志格式变化或事件丢失时可能漏判或误判。若仍显示旧版，可把上面的 `status` 换成 `--force` 手动恢复。
+可用性更新可能使同一个 Campo 进程退回旧版，因此即使进程号没变，也会重新启动 Campo。切换期间短暂监听实时日志，确认可用性和新版窗口信号后恢复临时偏好并退出。失败时先恢复偏好，再分别等待 2、5、10 秒重试。连续失败后暂停 30 秒，等待后续触发。
+
+`status` 显示启动验证记录，不代表当前屏幕上的界面。若回退时没有系统通知和文件变化，或退出了 Campo，可将上面的 `status` 换成 `--force` 手动恢复。
 
 ## 卸载
 
