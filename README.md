@@ -6,7 +6,7 @@ SpotlightPlus 让 macOS 27 使用苹果原生的新版 Spotlight（Assistant Isl
 
 | 功能 | macOS 27.3 beta（`26C5047e`），国行配置 |
 | --- | --- |
-| 新版 Spotlight | 能打开。手动退出后台的 Siri AI 进程后，快捷键可能失效。 |
+| 新版 Spotlight | 能打开。Siri AI 退出后，快捷键可能短暂失效，后台任务会尝试恢复。 |
 | 写作工具、照片「消除」 | 在实验配置中验证过原生校对和「消除」模型加载。写作工具的「创作」也成功用千问回答了测试问题。 |
 | Spotlight 的 `Ask Qwen` | 菜单项能显示，点选后没有收到千问回复。 |
 | 经典 Siri 转交千问 | 本次英文测试返回了百度搜索结果。 |
@@ -26,7 +26,7 @@ SpotlightPlus 让 macOS 27 使用苹果原生的新版 Spotlight（Assistant Isl
 
 安装脚本会备份原有偏好，安装当前用户的 LaunchAgent。它还会请求管理员权限，在 `/Library/Preferences/FeatureFlags/Domain/WritingTools.plist` 关闭实验性的文本选区 Ask Siri 输入框，避免这个浮层卡住 App 菜单。Spotlight 搜索框仍可使用。脚本不需要关闭 SIP，也不会修改 `/System`。
 
-登录后自动检查系统服务是否就绪，切换完成即可按原有的 Spotlight 快捷键（默认 `⌘Space`）。可以关闭 Siri AI 的主窗口，请保留后台进程；退出进程后如果快捷键失效，用下面这条命令重新启动系统任务：
+登录后自动检查系统服务是否就绪，切换完成即可按原有的 Spotlight 快捷键（默认 `⌘Space`）。可以关闭 Siri AI 的主窗口。退出后台进程后，程序会尝试自动恢复；若一分钟后仍无响应，可先启动系统任务：
 
 ```bash
 launchctl kickstart "gui/$(id -u)/com.apple.campo"
@@ -34,7 +34,7 @@ launchctl kickstart "gui/$(id -u)/com.apple.campo"
 
 ## 排查问题
 
-- **按快捷键没弹窗，或总是旧版。** 运行 `./diagnose.sh`。如果刚退出过 Siri AI，先用上面的命令启动后台进程。
+- **按快捷键没弹窗，或总是旧版。** 运行 `./diagnose.sh`。如果刚退出过 Siri AI，可先等待自动恢复。
 - **新版能打开，`Ask Qwen` 或 `Ask Siri` 没答复。** 提交 Issue 时写清是哪一项、能否输入、点下去后是卡住还是出现提示。「创作」是否能用千问也一起注明。
 - **选中文字后，右键菜单或 App 界面卡住。** 更新到最新版本，重新登录或重启，让安装脚本的写作工具设置生效。
 
@@ -47,11 +47,13 @@ launchctl kickstart "gui/$(id -u)/com.apple.campo"
 tail -f "$HOME/Library/Application Support/SpotlightPlus/repair.log"
 ```
 
-LaunchAgent 在登录、收到 `com.apple.gms.availability.notification` 或 GMS 偏好文件变化时运行。空闲时显示 `not running` 是正常的；没有常驻监听进程，也没有定时轮询。通知由 macOS 代收，短时间内的多次通知会合并处理。
+LaunchAgent 在登录、收到 `com.apple.gms.availability.notification` 或 GMS、Campo 偏好文件变化时运行。空闲时显示 `not running` 是正常的。通知由 macOS 代收，短时间内的多次通知会合并处理。
+
+Campo 退出时通常会写入偏好文件，此时程序会核对进程号。若进程已退出或被替换，程序会尝试恢复新版界面。普通的 Campo 偏好写入不会单独触发重启。为覆盖没有写入文件的退出，macOS 还会每 60 秒唤醒程序核对一次，检查完即退出。睡眠期间不保证按时运行。
 
 可用性更新可能使同一个 Campo 进程退回旧版，因此即使进程号没变，也会重新启动 Campo。切换期间短暂监听实时日志，确认可用性和新版窗口信号后恢复临时偏好并退出。失败时先恢复偏好，再分别等待 2、5、10 秒重试。连续失败后暂停 30 秒，等待后续触发。
 
-`status` 显示启动验证记录，不代表当前屏幕上的界面。若回退时没有系统通知和文件变化，或退出了 Campo，可将上面的 `status` 换成 `--force` 手动恢复。
+`status` 显示启动验证记录，不代表当前屏幕上的界面。若同一进程退回旧版且没有可用性通知或 GMS 文件变化，可将上面的 `status` 换成 `--force` 手动恢复。
 
 ## 卸载
 

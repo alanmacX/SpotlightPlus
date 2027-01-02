@@ -226,10 +226,16 @@ func main() throws {
     let notified = agent && events.wait(timeout: .now() + 0.25) == .success
     let changed = saved["gmsStamp"] as? String != gmsStamp()
     let forced = CommandLine.arguments.contains("--force")
-    if !forced, saved["boot"] as? String == boot,
-       let pid = saved["pid"] as? Int32, try campo() == pid {
-        guard agent && (notified || changed) else { return }
-        print("availability_update pid=\(pid) notified=\(notified) file_changed=\(changed)")
+    if !forced, saved["boot"] as? String == boot, let pid = saved["pid"] as? Int32 {
+        // A quit-time preference write can precede the actual process exit.
+        // Do not treat a routine Campo preference update as a GMS reset.
+        let current = try campo()
+        if current == pid {
+            guard agent && (notified || changed) else { return }
+            print("availability_update pid=\(pid) notified=\(notified) file_changed=\(changed)")
+        } else {
+            print("campo_changed previous=\(pid) current=\(current ?? 0)")
+        }
     }
     // Coalesce a burst without waiting indefinitely for a quiet period.
     if agent && (notified || changed) {
